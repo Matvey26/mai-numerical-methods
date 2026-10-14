@@ -6,10 +6,35 @@ import unittest
 
 import numpy as np
 
+from nm.linalg import thomas_algorithm
 from nm.pde.parabolic import BoundaryCondition, solve_parabolic
 
 
 class ParabolicTests(unittest.TestCase):
+    def test_sweep_without_diagonal_dominance_preserves_inputs(self):
+        lower = np.array([0., 2., 1.])
+        diagonal = np.array([1., 1., 3.])
+        upper = np.array([2., 1., 0.])
+        rhs = np.array([1., 2., 3.])
+        inputs = (lower, diagonal, upper, rhs)
+        originals = [array.copy() for array in inputs]
+        matrix = np.diag(diagonal) + np.diag(lower[1:], -1) + np.diag(upper[:-1], 1)
+        result = thomas_algorithm(
+            list(zip(lower, diagonal, upper)), rhs,
+            check_diagonal_dominance=False, denominator_tolerance=1e-14,
+        )
+        np.testing.assert_allclose(result, np.linalg.solve(matrix, rhs))
+        for array, original in zip(inputs, originals):
+            np.testing.assert_array_equal(array, original)
+
+    def test_sweep_rejects_near_zero_denominators(self):
+        for diagonal in ([1e-16, 2., 2.], [1., 1., 2.], [1., 2., 1.]):
+            with self.subTest(diagonal=diagonal), self.assertRaises(ArithmeticError):
+                thomas_algorithm(
+                    list(zip([0., 1., 1.], diagonal, [1., 1., 0.])), np.ones(3),
+                    check_diagonal_dominance=False, denominator_tolerance=1e-14,
+                )
+
     def test_variant8_all_methods_and_boundaries(self):
         left = BoundaryCondition(0, 1, lambda t: np.exp(-2*t))
         right = BoundaryCondition(1, 0, lambda t: np.exp(-2*t))

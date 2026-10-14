@@ -23,16 +23,25 @@ def thomas_algorithm(
     A: list[tuple],
     b: list[float],
     check_diagonal_dominance: bool = True,
+    *,
+    denominator_tolerance: float | None = None,
 ) -> np.ndarray:
     """
     A = [(a1, b1, c1), (a2, b2, c2), ..., (an, bn, cn)],
     where a1 = 0, cn = 0.
+    denominator_tolerance optionally guards against near-zero sweep denominators.
     """
     if check_diagonal_dominance and not is_diagonally_dominant(A):
         raise ValueError('Для использования метода прогонки матрица '
                          'A должна иметь диагональное преобладание')
 
     n = len(A)
+
+    def check_denominator(value):
+        if denominator_tolerance is not None and abs(value) <= denominator_tolerance:
+            raise ArithmeticError('Нулевой знаменатель прогонки; измените сетку.')
+
+    check_denominator(A[0][1])
     if n == 1:
         return np.array([b[0] / A[0][1]])
 
@@ -45,11 +54,14 @@ def thomas_algorithm(
 
     for i in range(2, n):
         znam = A[i - 1][0] * alpha[i - 1] + A[i - 1][1]
+        check_denominator(znam)
         alpha[i] = -A[i - 1][2] / znam
         beta[i] = (b[i - 1] - A[i - 1][0] * beta[i - 1]) / znam
 
     x = [0] * n
-    x[n - 1] = (b[n - 1] - A[n - 1][0] * beta[n - 1]) / (A[n - 1][0] * alpha[n - 1] + A[n - 1][1])
+    znam = A[n - 1][0] * alpha[n - 1] + A[n - 1][1]
+    check_denominator(znam)
+    x[n - 1] = (b[n - 1] - A[n - 1][0] * beta[n - 1]) / znam
     for i in reversed(range(n - 1)):
         x[i] = alpha[i + 1] * x[i + 1] + beta[i + 1]
 

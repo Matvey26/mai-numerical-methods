@@ -10,37 +10,14 @@ from typing import Callable
 
 import numpy as np
 
+from ..linalg import thomas_algorithm
+
 
 @dataclass
 class BoundaryCondition:
     alpha: float
     beta: float
     value: Callable[[float], float]
-
-
-def tridiagonal_solve(lower, diagonal, upper, rhs):
-    """Прогонка: lower[0] = upper[-1] = 0; входные массивы не меняются."""
-    diagonal, rhs = diagonal.copy(), rhs.copy()
-    # Достаточное условие устойчивой прогонки — диагональное преобладание.
-    # Но оно не необходимо: строки условий Робина могут его не иметь.
-    # Поэтому не запрещаем такие системы, а проверяем реальные знаменатели.
-    tolerance = 32 * np.finfo(float).eps * max(
-        np.max(np.abs(diagonal)), np.max(np.abs(lower)),
-        np.max(np.abs(upper)), 1.0,
-    )
-    for i in range(1, len(rhs)):
-        if abs(diagonal[i - 1]) <= tolerance:
-            raise ArithmeticError("Нулевой знаменатель прогонки; измените сетку.")
-        multiplier = lower[i] / diagonal[i - 1]
-        diagonal[i] -= multiplier * upper[i - 1]
-        rhs[i] -= multiplier * rhs[i - 1]
-    if abs(diagonal[-1]) <= tolerance:
-        raise ArithmeticError("Нулевой последний знаменатель прогонки.")
-    result = np.empty_like(rhs)
-    result[-1] = rhs[-1] / diagonal[-1]
-    for i in range(len(rhs) - 2, -1, -1):
-        result[i] = (rhs[i] - upper[i] * result[i + 1]) / diagonal[i]
-    return result
 
 
 def solve_parabolic(
@@ -175,5 +152,15 @@ def solve_parabolic(
                 raise ArithmeticError("Граничная формула вырождена на выбранной сетке.")
             values[k + 1] = rhs / diagonal
         else:
-            values[k + 1] = tridiagonal_solve(lower, diagonal, upper, rhs)
+            # Условия Робина могут нарушать диагональное преобладание.
+            # Проверяем знаменатели прогонки вместо этого достаточного условия.
+            tolerance = 32 * np.finfo(float).eps * max(
+                np.max(np.abs(diagonal)), np.max(np.abs(lower)),
+                np.max(np.abs(upper)), 1.0,
+            )
+            values[k + 1] = thomas_algorithm(
+                list(zip(lower, diagonal, upper)), rhs,
+                check_diagonal_dominance=False,
+                denominator_tolerance=tolerance,
+            )
     return x, t, values
