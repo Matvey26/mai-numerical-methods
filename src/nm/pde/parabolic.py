@@ -40,7 +40,7 @@ def solve_parabolic(
     t = np.linspace(0, final_time, nt + 1)
     h, tau = x[1] - x[0], t[1] - t[0]
     # Центральные разности для первой и второй производных:
-    # L_h U_j = minus*U_{j-1} + center*U_j + plus*U_{j+1}.
+    # minus*U_{j-1} + center*U_j + plus*U_{j+1}.
     minus = a / h**2 - b / (2 * h)
     center = c - 2 * a / h**2
     plus = a / h**2 + b / (2 * h)

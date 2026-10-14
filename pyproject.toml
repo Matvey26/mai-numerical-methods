@@ -16,6 +16,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ui = [
+    "streamlit>=1.65",
+    "plotly>=5.18"
+]
 dev = [
     "pytest"
 ]
