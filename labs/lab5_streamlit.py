@@ -17,13 +17,13 @@ def source(x, t):
     return 0.0
 
 def left_value(t):
-    return np.exp(-2 * t)
+    return np.exp((c - a) * t)
 
 def right_value(t):
-    return np.exp(-2 * t)
+    return np.exp((c - a) * t)
 
 def exact(x, t):
-    return np.exp(-2 * t) * np.sin(x)
+    return np.exp((c - a) * t) * np.sin(x)
 '''
 
 SCHEMES = {"Явная": 0.0, "Неявная": 1.0, "Кранк–Николсон": 0.5}
@@ -172,8 +172,11 @@ def selected_combinations(scheme, boundary):
 
 
 def curve_style(parameters):
-    return dict(color={0: "#60a5fa", 1: "#fb923c", 0.5: "#34d399"}[parameters["theta"]],
-                dash={"2p1": "dot", "3p2": "dash", "2p2": "solid"}[parameters["boundary_order"]])
+    style = dict(color={0: "#60a5fa", 1: "#fb923c", 0.5: "#34d399"}[parameters["theta"]],
+                 dash={"2p1": "dot", "3p2": "dash", "2p2": "solid"}[parameters["boundary_order"]])
+    if "initial_order" in parameters:
+        style["width"] = 1.5 if parameters["initial_order"] == 1 else 3
+    return style
 
 
 def calculate(parameters, functions, nx, nt, levels, sigma, error_norm, combinations):
@@ -319,7 +322,7 @@ def main():
             st.error(f"Расчёт не выполнен: {type(exc).__name__}: {exc}")
 
     if "result" not in st.session_state:
-        st.info("Задайте параметры и нажмите «Рассчитать». По умолчанию: u* = exp(−2t) sin(x).")
+        st.info("Задайте параметры и нажмите «Рассчитать». Вариант 8 при b = 0: u* = exp((c−a)t) sin(x).")
         return
     result = st.session_state.result
     if "study" not in result:

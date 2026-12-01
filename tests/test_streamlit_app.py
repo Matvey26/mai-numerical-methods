@@ -41,6 +41,16 @@ class InterfaceCalculationsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_functions("initial = 1", self.parameters)
 
+    def test_variant8_reference_uses_equation_coefficients(self):
+        parameters = {**self.parameters, "a": 2.0, "c": -0.5}
+        functions = load_functions(DEFAULT_CODE, parameters)
+        time = 0.2
+        amplitude = np.exp(-2.5*time)
+        x = np.array([0.0, np.pi/4, np.pi/2])
+        np.testing.assert_allclose(functions["exact"](x, time), amplitude*np.sin(x))
+        self.assertAlmostEqual(functions["left_value"](time), amplitude)
+        self.assertAlmostEqual(functions["right_value"](time), amplitude)
+
     def test_second_order_convergence(self):
         functions = load_functions(DEFAULT_CODE, self.parameters)
         for sigma in (0.2, 0.4):

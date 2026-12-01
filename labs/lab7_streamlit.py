@@ -1,0 +1,210 @@
+"""Интерфейс лабораторной 7. Запуск: streamlit run labs/lab7_streamlit.py."""
+
+from pathlib import Path
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lab5_streamlit import evaluate, style_figure
+from nm.pde.elliptic import solve_elliptic
+
+
+DEFAULT_CODE = '''def source(x, y):
+    return 0.0
+
+def left_value(y):
+    return np.cos(y)
+
+def right_value(y):
+    return 0.0
+
+def bottom_value(x):
+    return np.exp(-x) * np.cos(x)
+
+def top_value(x):
+    return 0.0
+
+def exact(x, y):
+    return np.exp(-x) * np.cos(x) * np.cos(y)
+'''
+
+METHODS = {"Либман": "liebmann", "Зейдель": "seidel", "Верхняя релаксация": "sor"}
+COLORS = {"Либман": "#60a5fa", "Зейдель": "#fb923c", "Верхняя релаксация": "#34d399"}
+DIRECTIONS = ("Обе координаты", "Только x", "Только y")
+
+
+def load_functions(code, parameters):
+    """Редактор локального приложения выполняет доверенный Python-код."""
+    namespace = {"np": np, **parameters}
+    exec(compile(code, "<functions>", "exec"), namespace)
+    names = ("source", "left_value", "right_value", "bottom_value", "top_value", "exact")
+    for name in names:
+        if not callable(namespace.get(name)):
+            raise ValueError(f"Определите функцию {name} в редакторе.")
+    return {name: namespace[name] for name in names}
+
+
+def solve(parameters, functions, nx, ny, method):
+    x, y, u, history = solve_elliptic(
+        parameters["b_x"], parameters["b_y"], parameters["c"], functions["source"],
+        functions["left_value"], functions["right_value"],
+        functions["bottom_value"], functions["top_value"],
+        parameters["length_x"], parameters["length_y"], nx, ny, method,
+        parameters["omega"], parameters["tolerance"], parameters["max_iterations"],
+    )
+    exact = evaluate(functions["exact"], x[None, :], y[:, None])
+    return dict(x=x, y=y, u=u, history=history, error=np.abs(u-exact))
+
+
+def refinement_grids(nx, ny, levels, direction):
+    if direction not in DIRECTIONS:
+        raise ValueError("Неизвестное направление измельчения.")
+    limit = ny if direction == "Только y" else nx
+    if direction == "Обе координаты":
+        limit = min(nx, ny)
+    if not 2 <= levels <= limit+1:
+        raise ValueError("Нужны различные размеры сетки на каждом уровне.")
+    sizes_x = np.rint(np.linspace(nx, 2*nx, levels)).astype(int)
+    sizes_y = np.rint(np.linspace(ny, 2*ny, levels)).astype(int)
+    if direction == "Только x":
+        sizes_y.fill(ny)
+    if direction == "Только y":
+        sizes_x.fill(nx)
+    return list(zip(sizes_x.tolist(), sizes_y.tolist()))
+
+
+def calculate(parameters, functions, grids, methods, direction):
+    """На базовой сетке сохраняем поле, на остальных — только показатели."""
+    runs, rows, failures = {}, [], []
+    for name in methods:
+        previous_h = previous_error = None
+        for k, (nx, ny) in enumerate(grids):
+            try:
+                run = solve(parameters, functions, nx, ny, METHODS[name])
+            except (ValueError, ArithmeticError) as exc:
+                failures.append(f"{name}, {nx} × {ny}: {exc}")
+                break
+            if k == 0:
+                runs[name] = run
+            hx, hy = parameters["length_x"]/nx, parameters["length_y"]/ny
+            h = hy if direction == "Только y" else hx
+            error = float(run["error"].max())
+            order = None
+            if previous_error and error > 0:
+                order = np.log(previous_error/error)/np.log(previous_h/h)
+            rows.append({"Метод": name, "Nₓ": nx, "Nᵧ": ny, "hₓ": hx, "hᵧ": hy,
+                         "Итерации": len(run["history"])-1, "Невязка": run["history"][-1],
+                         "E": error, "p": order})
+            previous_h, previous_error = h, error
+    return dict(runs=runs, rows=rows, failures=failures, direction=direction)
+
+
+def main():
+    import plotly.graph_objects as go
+    import streamlit as st
+
+    st.set_page_config(page_title="Эллиптическое уравнение", layout="wide")
+    st.title("Эллиптическое уравнение")
+    st.latex(r"u_{xx}+u_{yy}+b_xu_x+b_yu_y+cu=f(x,y),\quad "
+             r"0<x<L_x,\quad 0<y<L_y")
+    with st.form("parameters"):
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.markdown("**Уравнение и область**")
+            b_x = st.number_input("bₓ", value=2.0)
+            b_y = st.number_input("bᵧ", value=0.0)
+            c = st.number_input("c", value=3.0)
+            length_x = st.number_input("Lₓ", min_value=0.000001, value=np.pi/2, format="%.8f")
+            length_y = st.number_input("Lᵧ", min_value=0.000001, value=np.pi/2, format="%.8f")
+        with col2:
+            st.markdown("**Метод и точность**")
+            selection = st.selectbox("Итерационный метод", ["Все", *METHODS])
+            omega = st.number_input("ω для верхней релаксации", min_value=1.0, max_value=1.999,
+                                    value=1.7, step=.05, format="%.3f")
+            tolerance = st.number_input("Допуск по максимальной невязке", min_value=1e-13,
+                                        value=1e-8, format="%.2e")
+            max_iterations = st.number_input("Предел итераций", min_value=1, value=30000, step=1000)
+        with col3:
+            st.markdown("**Сетка и измельчение**")
+            nx = st.number_input("Nₓ", min_value=2, max_value=120, value=16, step=1)
+            ny = st.number_input("Nᵧ", min_value=2, max_value=120, value=16, step=1)
+            direction = st.selectbox("Измельчать", DIRECTIONS)
+            # Форма отправляет все параметры одновременно. Совпадающие уровни
+            # на очень грубой сетке проверяются по отправленным Nₓ и Nᵧ.
+            levels = st.number_input("Число сеток", min_value=2, max_value=10, value=3, step=1)
+            st.caption("Nₓ и Nᵧ — числа интервалов. Для выбранной координаты число интервалов удваивается от первой сетки к последней.")
+        st.markdown("**Функции на Python**")
+        st.caption("Условия Дирихле задаются на четырёх сторонах. Доступны np, length_x, length_y, b_x, b_y, c. Функции принимают массивы NumPy или возвращают константу.")
+        code = st.text_area("source, left_value, right_value, bottom_value, top_value, exact",
+                            value=DEFAULT_CODE, height=320)
+        st.caption("Редактор выполняет доверенный Python-код на вашем компьютере.")
+        submitted = st.form_submit_button("Рассчитать", type="primary")
+
+    if submitted:
+        st.session_state.pop("lab7_result", None)
+        parameters = dict(length_x=length_x, length_y=length_y, b_x=b_x, b_y=b_y, c=c,
+                          omega=omega, tolerance=tolerance, max_iterations=max_iterations)
+        try:
+            functions = load_functions(code, parameters)
+            grids = refinement_grids(nx, ny, levels, direction)
+            with st.spinner("Решаю задачу на выбранных сетках…"):
+                st.session_state.lab7_result = calculate(
+                    parameters, functions, grids, METHODS if selection == "Все" else [selection], direction,
+                )
+        except Exception as exc:
+            st.error(f"Расчёт не выполнен: {exc}")
+
+    if "lab7_result" not in st.session_state:
+        st.info("Задайте параметры и нажмите «Рассчитать». По умолчанию выбран вариант 8.")
+        return
+    result = st.session_state.lab7_result
+    for message in result["failures"]:
+        st.warning(message)
+    if not result["runs"]:
+        return
+    shown = st.selectbox("Метод для карты решения и ошибки", list(result["runs"]))
+    run = result["runs"][shown]
+    left, right = st.columns(2)
+    for column, title, data, scale in (
+        (left, "Численное решение", run["u"], "Viridis"),
+        (right, "Абсолютная погрешность", run["error"], "Magma"),
+    ):
+        with column:
+            st.markdown(f"**{title}**")
+            fig = go.Figure(go.Heatmap(x=run["x"], y=run["y"], z=data, colorscale=scale))
+            style_figure(fig, "x", "y")
+            fig.update_yaxes(scaleanchor="x")
+            st.plotly_chart(fig, width="stretch")
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Сходимость итераций на базовой сетке**")
+        fig = go.Figure()
+        for name, data in result["runs"].items():
+            history = data["history"]
+            iterations = np.flatnonzero(history > 0)
+            fig.add_scatter(x=iterations, y=history[iterations], name=name,
+                            mode="lines", line=dict(color=COLORS[name]))
+        style_figure(fig, "Номер итерации", "Максимальная невязка")
+        fig.update_yaxes(type="log")
+        st.plotly_chart(fig, width="stretch")
+    with right:
+        st.markdown("**Погрешность при измельчении сетки**")
+        step = "hᵧ" if result["direction"] == "Только y" else "hₓ"
+        fig = go.Figure()
+        for name in result["runs"]:
+            points = [row for row in result["rows"] if row["Метод"] == name and row["E"] > 0]
+            fig.add_scatter(x=[row[step] for row in points], y=[row["E"] for row in points],
+                            name=name, mode="lines+markers", line=dict(color=COLORS[name]))
+        style_figure(fig, step, "max |u − U|")
+        fig.update_xaxes(type="log")
+        fig.update_yaxes(type="log")
+        st.plotly_chart(fig, width="stretch")
+    with st.expander("Сетки, ошибки и порядки", expanded=True):
+        st.dataframe(result["rows"], hide_index=True, width="stretch")
+
+
+if __name__ == "__main__":
+    main()
