@@ -71,6 +71,19 @@ class HyperbolicTests(unittest.TestCase):
                     bc, BoundaryCondition(1, 0, lambda t: 0), 0, 1, 1, 10, nt, theta,
                 )
 
+    def test_changed_coefficients_hide_reference(self):
+        parameters = dict(a=1, b=2, c=-3, d=2, left=0, right=np.pi, final_time=1,
+                          alpha_left=1, beta_left=0, alpha_right=1, beta_right=0)
+        for name in ("a", "b", "c", "d"):
+            changed = {**parameters, name: parameters[name] + 1}
+            functions = load_functions(DEFAULT_CODE, changed)
+            result = calculate(changed, functions, 20, 100, 2, .4, "При t = T",
+                               selected_combinations("Явная (крест)", "Две точки, первый порядок", "Первый порядок"))
+            self.assertIsNone(result["exact"])
+            self.assertTrue(result["runs"])
+            self.assertIsNone(next(iter(result["runs"].values()))["error"])
+            self.assertFalse(result["study"]["series"])
+
     def test_interface_combinations_and_constant_sigma(self):
         parameters = dict(a=1, b=2, c=-3, d=2, left=0, right=np.pi, final_time=1,
                           alpha_left=1, beta_left=0, alpha_right=1, beta_right=0)

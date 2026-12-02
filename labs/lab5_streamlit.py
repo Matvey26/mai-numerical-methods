@@ -57,7 +57,7 @@ def evaluate(function, *args):
 def refinement_grids(parameters, nx, levels, sigma):
     """Заданное число сеток от nx до 2*nx; sigma и T постоянны."""
     if not 2 <= levels <= nx + 1:
-        raise ValueError("Число точек должно быть от 2 до Nₓ + 1.")
+        raise ValueError("Число сеток должно быть от 2 до Nₓ + 1.")
     spatial = np.rint(np.linspace(nx, 2 * nx, levels)).astype(int)
     # Nₓ = d*m, Nₜ = q*m²: tau/h² постоянно при целых Nₓ и Nₜ.
     # Округляем общий q один раз, а не Nₜ каждой пары независимо.
@@ -70,9 +70,9 @@ def refinement_grids(parameters, nx, levels, sigma):
 
 def check_workload(grids):
     if any((nx + 1) * (nt + 1) > 2_000_000 for nx, nt in grids):
-        raise ValueError("Сетка слишком большая: уменьшите Nₓ, Nₜ или число точек (лимит 2 млн узлов на расчёт).")
+        raise ValueError("Сетка слишком большая: уменьшите Nₓ, Nₜ или число сеток (лимит 2 млн узлов на расчёт).")
     if sum((nx + 1) * (nt + 1) for nx, nt in grids) > 8_000_000:
-        raise ValueError("Слишком много расчётов: уменьшите число точек или размеры сеток.")
+        raise ValueError("Слишком много расчётов: уменьшите число сеток или размеры сеток.")
 
 
 def solve(parameters, functions, nx, nt):
@@ -121,9 +121,11 @@ def solution_animation(x, t, runs, exact):
     for name, run in runs.items():
         fig.add_trace(go.Scatter(x=x, y=run["u"][0], mode="lines", name=name,
                                 line=curve_style(run["parameters"])))
-    fig.add_trace(go.Scatter(x=x, y=exact[0], mode="lines", name="Точное",
-                            line=dict(color="#ffffff", dash="longdash", width=2)))
-    arrays = [run["u"] for run in runs.values()] + [exact]
+    arrays = [run["u"] for run in runs.values()]
+    if exact is not None:
+        fig.add_trace(go.Scatter(x=x, y=exact[0], mode="lines", name="Точное",
+                                line=dict(color="#ffffff", dash="longdash", width=2)))
+        arrays.append(exact)
     fig.frames = [go.Frame(name=str(k), traces=list(range(len(arrays))),
                           data=[go.Scatter(y=values[k]) for values in arrays]) for k in indices]
     low, high = min(v.min() for v in arrays), max(v.max() for v in arrays)
@@ -279,17 +281,17 @@ def main():
             a = st.number_input("a", value=1.0, min_value=0.000001, format="%.6f")
             b = st.number_input("b", value=0.0)
             c = st.number_input("c", value=-1.0)
-            left = st.number_input("Левый конец", value=0.0)
-            right = st.number_input("Правый конец", value=float(np.pi / 2), format="%.8f")
+            left = st.number_input("Левая граница", value=0.0)
+            right = st.number_input("Правая граница", value=float(np.pi / 2), format="%.8f")
             final_time = st.number_input("Конечное время T", value=0.1, min_value=0.000001, format="%.6f")
         with col2:
             st.markdown("**Схема и сетка**")
             scheme = st.selectbox("Схема", ["Все", *SCHEMES])
-            boundary = st.selectbox("Аппроксимация границ", ["Все", *BOUNDARIES])
+            boundary = st.selectbox("Аппроксимация граничных условий", ["Все", *BOUNDARIES])
             nx = st.number_input("Nₓ", min_value=3, max_value=10000, value=20, step=1)
             nt = st.number_input("Nₜ", min_value=1, max_value=1000000, value=1000, step=1)
-            levels = st.number_input("Число точек (τ, h)", min_value=2, max_value=min(15, nx + 1), value=min(5, nx + 1), step=1)
-            st.caption("Nₓ равномерно меняется от исходного значения до удвоенного: h уменьшается до h/2. Число точек не расширяет диапазон.")
+            levels = st.number_input("Число сеток для сравнения", min_value=2, max_value=min(15, nx + 1), value=min(5, nx + 1), step=1)
+            st.caption("Nₓ равномерно меняется от исходного значения до удвоенного: h уменьшается до h/2.")
             sigma = st.number_input("Целевая σ для совместного измельчения", min_value=0.000001, value=0.4, format="%.6f")
             error_norm = st.selectbox("Ошибка для графиков сходимости", ["При t = T", "Максимум по всем слоям"])
         with col3:
@@ -312,7 +314,7 @@ def main():
         st.session_state.pop("result", None)
         try:
             if right <= left:
-                raise ValueError("Правый конец должен быть больше левого.")
+                raise ValueError("Координата правой границы должна быть больше координаты левой.")
             functions = load_functions(code, parameters)
             with st.spinner("Вычисляю выбранные сочетания схем и аппроксимаций…"):
                 st.session_state.result = calculate(

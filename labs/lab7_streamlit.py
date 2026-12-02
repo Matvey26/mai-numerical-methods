@@ -167,16 +167,34 @@ def main():
     shown = st.selectbox("Метод для карты решения и ошибки", list(result["runs"]))
     run = result["runs"][shown]
     left, right = st.columns(2)
-    for column, title, data, scale in (
-        (left, "Численное решение", run["u"], "Viridis"),
-        (right, "Абсолютная погрешность", run["error"], "Magma"),
+    for column, title, field, scale, label in (
+        (left, "Численное решение", "u", "Viridis", "u"),
+        (right, "Абсолютная погрешность", "error", "Inferno", "|u − U|"),
     ):
         with column:
             st.markdown(f"**{title}**")
-            fig = go.Figure(go.Heatmap(x=run["x"], y=run["y"], z=data, colorscale=scale))
+            x, y, data = run["x"], run["y"], run[field]
+            zero_error = field == "error" and data.max() == 0
+            fig = go.Figure(go.Heatmap(
+                x=x, y=y, z=data, colorscale=scale,
+                zmin=0 if field == "error" else None,
+                zmax=(1 if zero_error else float(data.max())) if field == "error" else None,
+                showscale=not zero_error,
+                colorbar=dict(title=label, thickness=12, outlinewidth=0,
+                              nticks=5, tickformat=".1e" if field == "error" else ".3~g"),
+                hovertemplate="x = %{x:.4g}<br>y = %{y:.4g}<br>"
+                              + label + " = %{z:.5g}<extra></extra>",
+            ))
+            if data.min() < data.max():
+                fig.add_contour(x=x, y=y, z=data, ncontours=8, contours_coloring="none",
+                                line=dict(color="rgba(255,255,255,0.48)", width=1),
+                                showscale=False, hoverinfo="skip")
             style_figure(fig, "x", "y")
-            fig.update_yaxes(scaleanchor="x")
-            st.plotly_chart(fig, width="stretch")
+            fig.update_layout(height=490, margin=dict(l=44, r=12, t=24, b=44))
+            fig.update_xaxes(range=[x[0], x[-1]], constrain="domain", showgrid=False)
+            fig.update_yaxes(range=[y[0], y[-1]], constrain="domain", scaleanchor="x",
+                             showgrid=False)
+            st.plotly_chart(fig, width="stretch", theme=None)
 
     left, right = st.columns(2)
     with left:
