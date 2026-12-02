@@ -9,7 +9,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nm.pde.hyperbolic import solve_hyperbolic
+from nm.pde.hyperbolic_reference import robin_variant_exact
 from nm.pde.parabolic import BoundaryCondition
+from lab_reference import load_problem_functions
 from lab5_streamlit import (
     BOUNDARIES, check_workload, evaluate, solution_animation,
     style_figure, curve_style, show_convergence,
@@ -34,36 +36,36 @@ def right_value(t):
 exact = variant_exact
 '''
 
+COSINE_CODE = DEFAULT_CODE.replace("np.sin(x)", "np.cos(x)")
+
 VARIANT_COEFFICIENTS = dict(a=1, b=2, c=-3, d=2)
 SCHEMES = {"Явная (крест)": 0.0, "Неявная": 1.0}
 INITIAL_ORDERS = {"Первый порядок": 1, "Второй порядок": 2}
 
 
+def cosine_exact(x, t):
+    return np.exp(-x - t) * np.cos(x) * np.sin(2*t)
+
+
 def load_functions(code, parameters):
     """Python-код доверенного локального пользователя."""
-    def variant_exact(x, t):
-        return np.exp(-t-x) * np.sin(x) * np.sin(2*t)
-
-    namespace = {"np": np, "variant_exact": variant_exact, "auto_exact": variant_exact, **parameters}
-    exec(compile(code, "<functions>", "exec"), namespace)
-    names = ("initial", "velocity", "source", "left_value", "right_value")
-    for name in names:
-        if not callable(namespace.get(name)):
-            raise ValueError(f"Определите функцию {name} в редакторе.")
-    original = all(parameters[key] == value for key, value in VARIANT_COEFFICIENTS.items())
-    if namespace.get("exact") is variant_exact:
-        template = code.replace("exact = auto_exact", "exact = variant_exact")
-        original = (original and ast.dump(ast.parse(template)) == ast.dump(ast.parse(DEFAULT_CODE))
-                    and parameters["left"] == 0 and np.isclose(parameters["right"], np.pi, rtol=0, atol=1e-8)
-                    and parameters["beta_left"] == parameters["beta_right"] == 0
-                    and parameters["alpha_left"] != 0 and parameters["alpha_right"] != 0)
-    if not original:
-        namespace["exact"] = None
-    elif namespace.get("exact") is not None and not callable(namespace["exact"]):
-        raise ValueError("Задайте функцию exact(x, t) или exact = None.")
-    names += ("exact",)
-    namespace.setdefault("exact", None)
-    return {name: namespace[name] for name in names}
+    robin = all(parameters["alpha_"+side] == parameters["beta_"+side] != 0
+                for side in ("left", "right"))
+    dirichlet = (parameters["beta_left"] == parameters["beta_right"] == 0
+                 and parameters["alpha_left"] != 0 and parameters["alpha_right"] != 0)
+    original = (all(parameters[key] == value for key, value in VARIANT_COEFFICIENTS.items())
+                and parameters["left"] == 0 and np.isclose(parameters["right"], np.pi, rtol=0, atol=1e-8)
+                and (dirichlet or robin))
+    formula = "def exact(x, t):\n    return np.exp(-t - x) * np.sin(x) * np.sin(2 * t)"
+    template = DEFAULT_CODE
+    builtin_exact = robin_variant_exact if robin else None
+    if ast.dump(ast.parse(code)) == ast.dump(ast.parse(COSINE_CODE)):
+        template = COSINE_CODE
+        original = original and robin
+        builtin_exact = cosine_exact
+    return load_problem_functions(code, parameters, template, formula, original,
+                                  ("initial", "velocity", "source", "left_value", "right_value"),
+                                  builtin_exact=builtin_exact)
 
 
 def refinement_grids(parameters, nx, levels, sigma):
@@ -79,7 +81,7 @@ def refinement_grids(parameters, nx, levels, sigma):
     return [(int(n), q*(int(n)//divisor)) for n in spatial]
 
 
-def solve(parameters, functions, nx, nt):
+def solve(parameters, functions, nx, nt, reference=None):
     left_bc = BoundaryCondition(parameters["alpha_left"], parameters["beta_left"], functions["left_value"])
     right_bc = BoundaryCondition(parameters["alpha_right"], parameters["beta_right"], functions["right_value"])
     x, t, u = solve_hyperbolic(
@@ -91,15 +93,17 @@ def solve(parameters, functions, nx, nt):
     )
     if functions["exact"] is None:
         return x, t, u, None
-    error = np.array([np.max(np.abs(layer-evaluate(functions["exact"], x, time)))
-                      for time, layer in zip(t, u)])
+    if reference is None:
+        reference = np.array([evaluate(functions["exact"], x, time) for time in t])
+    error = np.max(np.abs(u-reference), axis=1)
     return x, t, u, error
 
 
-def convergence(parameters, functions, grids, error_norm):
+def convergence(parameters, functions, grids, error_norm, references=None):
     rows = []
     for nx, nt in grids:
-        _, _, _, error = solve(parameters, functions, nx, nt)
+        reference = references[nx, nt] if references is not None else None
+        _, _, _, error = solve(parameters, functions, nx, nt, reference)
         h = (parameters["right"]-parameters["left"])/nx
         tau = parameters["final_time"]/nt
         value = float(error[-1] if error_norm == "При t = T" else error.max())
@@ -113,33 +117,40 @@ def convergence(parameters, functions, grids, error_norm):
 
 def selected_combinations(scheme, boundary, initial_order):
     schemes = SCHEMES.items() if scheme == "Все" else [(scheme, SCHEMES[scheme])]
-    boundaries = BOUNDARIES.items() if boundary == "Все" else [(boundary, BOUNDARIES[boundary])]
+    if boundary is None:
+        boundaries = ["2p2"]  # При β = 0 решатель напрямую задаёт значение на границе.
+    else:
+        boundaries = BOUNDARIES.values() if boundary == "Все" else [BOUNDARIES[boundary]]
     orders = INITIAL_ORDERS.values() if initial_order == "Все" else [INITIAL_ORDERS[initial_order]]
-    return [(f"{name} · {boundary_mode} · начальная скорость: {order}-й порядок", theta, boundary_mode, order)
-            for name, theta in schemes for _, boundary_mode in boundaries for order in orders]
+    return [(f"{name}{' · ' + boundary_mode if boundary else ''} · начальная скорость: {order}-й порядок", theta, boundary_mode, order)
+            for name, theta in schemes for boundary_mode in boundaries for order in orders]
 
 
 def calculate(parameters, functions, nx, nt, levels, sigma, error_norm, combinations):
     grid = refinement_grids(parameters, nx, levels, sigma) if functions["exact"] is not None else []
-    check_workload(([(nx, nt)] + grid)*len(combinations))
+    check_workload([(nx, nt)] * (len(combinations) + 1) + grid)
     x = np.linspace(parameters["left"], parameters["right"], nx+1)
     t = np.linspace(0, parameters["final_time"], nt+1)
-    exact = None
+    references = {}
     if functions["exact"] is not None:
-        exact = np.array([evaluate(functions["exact"], x, time) for time in t])
+        for n, m in dict.fromkeys([(nx, nt), *grid]):
+            nodes = np.linspace(parameters["left"], parameters["right"], n+1)
+            times = np.linspace(0, parameters["final_time"], m+1)
+            references[n, m] = np.array([evaluate(functions["exact"], nodes, time) for time in times])
+    exact = references.get((nx, nt))
     runs, failures, rows, study_failures = {}, {}, {}, {}
     for name, theta, boundary_order, initial_order in combinations:
         settings = {**parameters, "theta": theta, "boundary_order": boundary_order,
                     "initial_order": initial_order}
         try:
-            _, _, u, error = solve(settings, functions, nx, nt)
+            _, _, u, error = solve(settings, functions, nx, nt, exact)
             runs[name] = dict(u=u, error=error, parameters=settings)
         except Exception as exc:
             failures[name] = str(exc)
         if not grid:
             continue
         try:
-            rows[name] = dict(rows=convergence(settings, functions, grid, error_norm),
+            rows[name] = dict(rows=convergence(settings, functions, grid, error_norm, references),
                               parameters=settings)
         except Exception as exc:
             study_failures[name] = str(exc)
@@ -155,7 +166,7 @@ def main():
     st.latex(r"u_{tt} + d u_t = a u_{xx} + b u_x + c u + f(x,t),\qquad \alpha u + \beta u_x = g(t)")
     st.caption("Производная на обеих границах направлена вдоль оси x. Nₓ и Nₜ — число интервалов. σ = aτ²/h².")
 
-    with st.form("parameters"):
+    with st.container(border=True):
         col1, col2, col3 = st.columns(3)
         with col1:
             st.markdown("**Уравнение и область**")
@@ -166,18 +177,7 @@ def main():
             d = st.number_input("d (при uₜ)", value=2.0)
             left = st.number_input("Левая граница", value=0.0)
             right = st.number_input("Правая граница", value=float(np.pi), format="%.8f")
-            final_time = st.number_input("Конечное время T", value=1.0, min_value=0.000001, format="%.6f")
-        with col2:
-            st.markdown("**Схема и сетка**")
-            scheme = st.selectbox("Схема", ["Все", *SCHEMES])
-            boundary = st.selectbox("Аппроксимация граничных условий", ["Все", *BOUNDARIES])
-            initial_order = st.selectbox("Порядок аппроксимации начальной скорости", ["Все", *INITIAL_ORDERS])
-            nx = st.number_input("Nₓ", min_value=3, max_value=10000, value=20, step=1)
-            nt = st.number_input("Nₜ", min_value=1, max_value=1000000, value=100, step=1)
-            levels = st.number_input("Число сеток для сравнения", min_value=2, max_value=min(15, nx + 1), value=min(5, nx + 1), step=1)
-            st.caption("Nₓ равномерно меняется от исходного значения до удвоенного: h уменьшается до h/2.")
-            sigma = st.number_input("Целевая σ для совместного измельчения", min_value=0.000001, value=0.4, format="%.6f")
-            error_norm = st.selectbox("Ошибка для графиков сходимости", ["При t = T", "Максимум по всем слоям"])
+            final_time = st.number_input("Конечное время T", value=5.0, min_value=0.000001, format="%.6f")
         with col3:
             st.markdown("**Граничные условия**")
             alpha_left = st.number_input("α слева", value=1.0)
@@ -185,13 +185,25 @@ def main():
             alpha_right = st.number_input("α справа", value=1.0)
             beta_right = st.number_input("β справа", value=0.0)
             st.caption("g(t) слева и справа задаются функциями left_value и right_value ниже.")
-            st.caption("В варианте 8 обе границы Дирихле, поэтому три способа их аппроксимации дают одинаковый результат.")
+        with col2:
+            st.markdown("**Схема и сетка**")
+            scheme = st.selectbox("Схема", ["Все", *SCHEMES])
+            boundary = None
+            if beta_left != 0 or beta_right != 0:
+                boundary = st.selectbox("Аппроксимация граничных условий", ["Все", *BOUNDARIES])
+            initial_order = st.selectbox("Порядок аппроксимации начальной скорости", ["Все", *INITIAL_ORDERS])
+            nx = st.number_input("Nₓ", min_value=3, max_value=10000, value=200, step=1)
+            nt = st.number_input("Nₜ", min_value=1, max_value=1000000, value=500, step=1)
+            levels = st.number_input("Число сеток для сравнения", min_value=2, max_value=min(15, nx + 1), value=min(5, nx + 1), step=1)
+            st.caption("Nₓ равномерно меняется от исходного значения до удвоенного: h уменьшается до h/2.")
+            sigma = st.number_input("Целевая σ для совместного измельчения", min_value=0.000001, value=0.4, format="%.6f")
+            error_norm = st.selectbox("Ошибка для графиков сходимости", ["При t = T", "Максимум по всем слоям"])
         st.markdown("**Функции на Python**")
         st.caption("Доступны np, a, b, c, d, left, right, final_time. Можно писать def или lambda. Функции initial(x), velocity(x), source(x, t), exact(x, t) должны принимать массив x; константы тоже допустимы.")
-        st.caption("variant_exact задаёт точное решение варианта 8. При изменении коэффициентов выводятся только численные решения.")
+        st.caption("При u + uₓ = 0 на обеих границах и начальной скорости 2 exp(−x) cos(x) встроенное решение — exp(−x−t) cos(x) sin(2t).")
         code = st.text_area("initial, velocity, source, left_value, right_value, exact", value=DEFAULT_CODE, height=340)
         st.caption("Код выполняется как обычный Python с правами процесса. Используйте собственный доверенный код; интерфейс предназначен для локального запуска.")
-        submitted = st.form_submit_button("Рассчитать", type="primary")
+        submitted = st.button("Рассчитать", type="primary")
 
     if submitted:
         parameters = dict(a=a, b=b, c=c, d=d, left=left, right=right, final_time=final_time,
@@ -210,7 +222,7 @@ def main():
             st.error(f"Расчёт не выполнен: {type(exc).__name__}: {exc}")
 
     if "result" not in st.session_state:
-        st.info("Задайте параметры и нажмите «Рассчитать». По умолчанию: вариант 8, u* = exp(−t−x) sin(x) sin(2t).")
+        st.info("Задайте параметры и нажмите «Рассчитать».")
         return
     result = st.session_state.result
     if "study" not in result:
@@ -248,7 +260,10 @@ def main():
                                     line=curve_style(run["parameters"])))
         style_figure(fig, "t", "maxᵢ |uᵢ − u*(xᵢ, t)|")
         st.plotly_chart(fig, width="stretch")
-        st.caption("Общая сетка h, τ. Цвет — схема; штрих — аппроксимация: 2p1, 3p2, 2p2; толщина — порядок аппроксимации начальной скорости (1 или 2). Клик по легенде скрывает кривую.")
+        caption = "Цвет обозначает схему, толщина линии — порядок аппроксимации начальной скорости."
+        if result["parameters"]["beta_left"] or result["parameters"]["beta_right"]:
+            caption += " Штрих обозначает способ аппроксимации граничных условий."
+        st.caption(caption)
 
     st.caption(f"Мера ошибки при измельчении: {result['norm']}.")
     with st.columns(2)[0]:

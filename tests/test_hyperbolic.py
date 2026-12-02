@@ -71,6 +71,23 @@ class HyperbolicTests(unittest.TestCase):
                     bc, BoundaryCondition(1, 0, lambda t: 0), 0, 1, 1, 10, nt, theta,
                 )
 
+    def test_robin_variant_reference(self):
+        p = dict(a=1, b=2, c=-3, d=2, left=0, right=np.pi, final_time=5,
+                 alpha_left=1, beta_left=1, alpha_right=1, beta_right=1)
+        exact = load_functions(DEFAULT_CODE, p)["exact"]
+        x = np.linspace(0, np.pi, 257)
+        np.testing.assert_array_equal(exact(x, 0), 0)
+        dt = 1e-6
+        np.testing.assert_allclose(exact(x[1:-1], dt)/dt,
+                                   2*np.exp(-x[1:-1])*np.sin(x[1:-1]), atol=2e-6)
+        t = .7
+        transformed = np.exp(x+t)*exact(x, t)
+        mean = (transformed[1:-1].sum() + (transformed[0]+transformed[-1])/2)/(x.size-1)
+        self.assertAlmostEqual(mean, 4*np.sin(np.sqrt(3)*t)/(np.pi*np.sqrt(3)), places=7)
+        np.testing.assert_allclose(exact(x, t)[::10], exact(x[::10], t), atol=1e-14)
+        self.assertIsNone(load_functions(DEFAULT_CODE, {**p, "beta_right": 0})["exact"])
+        self.assertIsNone(load_functions(DEFAULT_CODE.replace("return 2 *", "return 3 *"), p)["exact"])
+
     def test_changed_coefficients_hide_reference(self):
         parameters = dict(a=1, b=2, c=-3, d=2, left=0, right=np.pi, final_time=1,
                           alpha_left=1, beta_left=0, alpha_right=1, beta_right=0)

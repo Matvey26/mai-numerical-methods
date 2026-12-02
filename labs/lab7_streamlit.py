@@ -2,12 +2,14 @@
 
 from pathlib import Path
 import sys
+from time import perf_counter
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lab5_streamlit import evaluate, style_figure
+from lab_reference import load_problem_functions
+from lab5_streamlit import convergence_figure, evaluate, style_figure
 from nm.pde.elliptic import solve_elliptic
 
 
@@ -26,8 +28,7 @@ def bottom_value(x):
 def top_value(x):
     return 0.0
 
-def exact(x, y):
-    return np.exp(-x) * np.cos(x) * np.cos(y)
+exact = variant_exact
 '''
 
 METHODS = {"Либман": "liebmann", "Зейдель": "seidel", "Верхняя релаксация": "sor"}
@@ -37,16 +38,16 @@ DIRECTIONS = ("Обе координаты", "Только x", "Только y")
 
 def load_functions(code, parameters):
     """Редактор локального приложения выполняет доверенный Python-код."""
-    namespace = {"np": np, **parameters}
-    exec(compile(code, "<functions>", "exec"), namespace)
-    names = ("source", "left_value", "right_value", "bottom_value", "top_value", "exact")
-    for name in names:
-        if not callable(namespace.get(name)):
-            raise ValueError(f"Определите функцию {name} в редакторе.")
-    return {name: namespace[name] for name in names}
+    original = (parameters["b_x"] == 2 and parameters["b_y"] == 0 and parameters["c"] == 3
+                and np.isclose(parameters["length_x"], np.pi/2, rtol=0, atol=1e-8)
+                and np.isclose(parameters["length_y"], np.pi/2, rtol=0, atol=1e-8))
+    formula = "def exact(x, y):\n    return np.exp(-x) * np.cos(x) * np.cos(y)"
+    return load_problem_functions(code, parameters, DEFAULT_CODE, formula, original,
+                                  ("source", "left_value", "right_value", "bottom_value", "top_value"))
 
 
 def solve(parameters, functions, nx, ny, method):
+    start = perf_counter()
     x, y, u, history = solve_elliptic(
         parameters["b_x"], parameters["b_y"], parameters["c"], functions["source"],
         functions["left_value"], functions["right_value"],
@@ -54,8 +55,11 @@ def solve(parameters, functions, nx, ny, method):
         parameters["length_x"], parameters["length_y"], nx, ny, method,
         parameters["omega"], parameters["tolerance"], parameters["max_iterations"],
     )
-    exact = evaluate(functions["exact"], x[None, :], y[:, None])
-    return dict(x=x, y=y, u=u, history=history, error=np.abs(u-exact))
+    elapsed = perf_counter() - start
+    error = None
+    if functions["exact"] is not None:
+        error = np.abs(u - evaluate(functions["exact"], x[None, :], y[:, None]))
+    return dict(x=x, y=y, u=u, history=history, error=error, elapsed=elapsed)
 
 
 def refinement_grids(nx, ny, levels, direction):
@@ -90,14 +94,19 @@ def calculate(parameters, functions, grids, methods, direction):
                 runs[name] = run
             hx, hy = parameters["length_x"]/nx, parameters["length_y"]/ny
             h = hy if direction == "Только y" else hx
-            error = float(run["error"].max())
-            order = None
-            if previous_error and error > 0:
-                order = np.log(previous_error/error)/np.log(previous_h/h)
-            rows.append({"Метод": name, "Nₓ": nx, "Nᵧ": ny, "hₓ": hx, "hᵧ": hy,
-                         "Итерации": len(run["history"])-1, "Невязка": run["history"][-1],
-                         "E": error, "p": order})
-            previous_h, previous_error = h, error
+            iterations = len(run["history"]) - 1
+            row = {"Метод": name, "Nₓ": nx, "Nᵧ": ny, "hₓ": hx, "hᵧ": hy,
+                   "Итерации": iterations, "Время решения, с": run["elapsed"],
+                   "На итерацию, мкс": run["elapsed"] * 1e6 / iterations if iterations else None,
+                   "Невязка": run["history"][-1]}
+            if run["error"] is not None:
+                error = float(run["error"].max())
+                order = None
+                if previous_error and error > 0:
+                    order = np.log(previous_error/error)/np.log(previous_h/h)
+                row.update(E=error, p=order)
+                previous_h, previous_error = h, error
+            rows.append(row)
     return dict(runs=runs, rows=rows, failures=failures, direction=direction)
 
 
@@ -128,8 +137,8 @@ def main():
             max_iterations = st.number_input("Предел итераций", min_value=1, value=30000, step=1000)
         with col3:
             st.markdown("**Сетка и измельчение**")
-            nx = st.number_input("Nₓ", min_value=2, max_value=120, value=16, step=1)
-            ny = st.number_input("Nᵧ", min_value=2, max_value=120, value=16, step=1)
+            nx = st.number_input("Nₓ", min_value=2, max_value=120, value=40, step=1)
+            ny = st.number_input("Nᵧ", min_value=2, max_value=120, value=40, step=1)
             direction = st.selectbox("Измельчать", DIRECTIONS)
             # Форма отправляет все параметры одновременно. Совпадающие уровни
             # на очень грубой сетке проверяются по отправленным Nₓ и Nᵧ.
@@ -137,6 +146,7 @@ def main():
             st.caption("Nₓ и Nᵧ — числа интервалов. Для выбранной координаты число интервалов удваивается от первой сетки к последней.")
         st.markdown("**Функции на Python**")
         st.caption("Условия Дирихле задаются на четырёх сторонах. Доступны np, length_x, length_y, b_x, b_y, c. Функции принимают массивы NumPy или возвращают константу.")
+        st.caption("variant_exact задаёт точное решение варианта 8. Для изменённой задачи можно задать свою функцию exact(x, y).")
         code = st.text_area("source, left_value, right_value, bottom_value, top_value, exact",
                             value=DEFAULT_CODE, height=320)
         st.caption("Редактор выполняет доверенный Python-код на вашем компьютере.")
@@ -166,11 +176,20 @@ def main():
         return
     shown = st.selectbox("Метод для карты решения и ошибки", list(result["runs"]))
     run = result["runs"][shown]
-    left, right = st.columns(2)
+    compare = run["error"] is not None
+    if not compare:
+        st.info("Для этой задачи задайте exact(x, y), чтобы сравнить результат с точным решением.")
+    error_scale = [
+        (0.0, "rgb(0,0,0)"), (0.2, "rgb(66,10,104)"), (0.4, "rgb(147,38,103)"),
+        (0.6, "rgb(221,81,58)"), (0.8, "rgb(252,165,10)"), (1.0, "rgb(252,255,164)"),
+    ]
+    left, right = st.columns(2) if compare else (st.container(), None)
     for column, title, field, scale, label in (
         (left, "Численное решение", "u", "Viridis", "u"),
-        (right, "Абсолютная погрешность", "error", "Inferno", "|u − U|"),
+        (right, "Абсолютная погрешность", "error", error_scale, "|u − U|"),
     ):
+        if column is None:
+            continue
         with column:
             st.markdown(f"**{title}**")
             x, y, data = run["x"], run["y"], run[field]
@@ -196,7 +215,7 @@ def main():
                              showgrid=False)
             st.plotly_chart(fig, width="stretch", theme=None)
 
-    left, right = st.columns(2)
+    left, right = st.columns(2) if compare else (st.container(), None)
     with left:
         st.markdown("**Сходимость итераций на базовой сетке**")
         fig = go.Figure()
@@ -208,20 +227,23 @@ def main():
         style_figure(fig, "Номер итерации", "Максимальная невязка")
         fig.update_yaxes(type="log")
         st.plotly_chart(fig, width="stretch")
-    with right:
-        st.markdown("**Погрешность при измельчении сетки**")
-        step = "hᵧ" if result["direction"] == "Только y" else "hₓ"
-        fig = go.Figure()
-        for name in result["runs"]:
-            points = [row for row in result["rows"] if row["Метод"] == name and row["E"] > 0]
-            fig.add_scatter(x=[row[step] for row in points], y=[row["E"] for row in points],
-                            name=name, mode="lines+markers", line=dict(color=COLORS[name]))
-        style_figure(fig, step, "max |u − U|")
-        fig.update_xaxes(type="log")
-        fig.update_yaxes(type="log")
-        st.plotly_chart(fig, width="stretch")
-    with st.expander("Сетки, ошибки и порядки", expanded=True):
-        st.dataframe(result["rows"], hide_index=True, width="stretch")
+    if compare:
+        with right:
+            st.markdown("**Погрешность при измельчении сетки**")
+            step = "hᵧ" if result["direction"] == "Только y" else "hₓ"
+            series = {
+                name: dict(rows=[row for row in result["rows"] if row["Метод"] == name],
+                           line=dict(color=COLORS[name]))
+                for name in result["runs"]
+            }
+            st.plotly_chart(convergence_figure(series, step), width="stretch")
+            st.caption("Наклон прямой в логарифмических координатах даёт оценку порядка по всем сеткам.")
+    with st.expander("Сетки, ошибки и порядки" if compare else "Сетки и итерации", expanded=True):
+        st.dataframe(result["rows"], hide_index=True, width="stretch", column_config={
+            "Время решения, с": st.column_config.NumberColumn(format="%.6f"),
+            "На итерацию, мкс": st.column_config.NumberColumn(
+                format="%.2f", help="Время решения, включая подготовку сетки, делённое на число итераций."),
+        })
 
 
 if __name__ == "__main__":

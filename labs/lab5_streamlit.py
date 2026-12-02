@@ -207,14 +207,14 @@ def calculate(parameters, functions, nx, nt, levels, sigma, error_norm, combinat
                 study=dict(series=rows, failures=study_failures), parameters=parameters, norm=error_norm)
 
 
-def convergence_figure(series):
+def convergence_figure(series, step="h"):
     import plotly.graph_objects as go
 
     fig = go.Figure()
-    style_figure(fig, "log₁₀ h", "log₁₀ E")
+    style_figure(fig, f"log₁₀ {step}", "log₁₀ E")
     angle_options = []
     for name, run in series.items():
-        h, error = np.array([(row["h"], row["E"]) for row in run["rows"]]).T
+        h, error = np.array([(row[step], row["E"]) for row in run["rows"]]).T
         valid = error > 0
         lx, ly = np.log10(h[valid]), np.log10(error[valid])
         p = intercept = None
@@ -222,7 +222,7 @@ def convergence_figure(series):
             p, intercept = np.polyfit(lx, ly, 1)
         label = name if p is None else f"{name} (p≈{p:.2f})"
         fig.add_trace(go.Scatter(x=lx, y=ly, mode="lines+markers", name=label,
-                                line=curve_style(run["parameters"])))
+                                line=run.get("line") or curve_style(run["parameters"])))
         if p is None:
             continue
         # Дуга и оба луча в log-координатах; масштаб обеих осей одинаков.
