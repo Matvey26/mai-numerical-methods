@@ -3,13 +3,15 @@
 
 ## Работы текущего семестра
 
-Вариант лабораторных работ — 8.
+Вариант лабораторных работ — 8. Курсовая соответствует теме 8.
 
 | Работа | Тема | Материалы | Приложение |
 |---|---|---|---|
 | № 1 (лаб. 5) | Одномерное параболическое уравнение | [Задание](materials/numeric-methods-lab5-task.pdf) · [Ноутбук](labs/lab5.ipynb) | [lab5_streamlit.py](labs/lab5_streamlit.py) |
 | № 2 (лаб. 6) | Гиперболическое уравнение с затуханием | [Задание](materials/numeric-methods-lab6-task.pdf) · [Ноутбук](labs/lab6.ipynb) | [lab6_streamlit.py](labs/lab6_streamlit.py) |
 | № 3 (лаб. 7) | Эллиптическая краевая задача | [Задание](materials/numeric-methods-lab7-task.pdf) · [Ноутбук](labs/lab7.ipynb) | [lab7_streamlit.py](labs/lab7_streamlit.py) |
+| № 4 (лаб. 8) | Двумерная теплопроводность | [Задание](materials/numeric-methods-lab8-task.pdf) · [Ноутбук](labs/lab8.ipynb) | [lab8_streamlit.py](labs/lab8_streamlit.py) |
+| Курсовая | Аппроксимация функций с использованием вейвлет-анализа | [Темы](materials/course-work-themes.pdf) · [Записка](reports/coursework.pdf) · [Ноутбук](labs/coursework.ipynb) | [coursework_streamlit.py](labs/coursework_streamlit.py) |
 
 [Часть 5 методички](materials/numeric-methods-part5.pdf) содержит теорию для лабораторных. Чтобы открыть любую работу, установите зависимости из корня проекта и запустите нужное приложение, например:
 
@@ -63,3 +65,18 @@ python -m streamlit run labs/lab6_streamlit.py
 ## Лабораторная 7
 
 В лабораторной 7 три итерационных метода решают одну разностную систему. Интерфейс выводит карты решения и ошибки, историю невязки и результаты измельчения сетки.
+
+## Лабораторная 8
+
+В лабораторной 8 метод переменных направлений и метод дробных шагов сравниваются с точным решением на выбранном временном слое. Шаги по двум координатам и времени можно исследовать по отдельности.
+
+## Курсовая работа
+
+В [ноутбуке](labs/coursework.ipynb) сравниваются базисы Хаара и Добеши db2 на трёх функциях при одинаковом числе сохраняемых коэффициентов. Для воспроизведения таблиц и рисунков пояснительной записки выполните из корня проекта:
+
+```bash
+python labs/coursework_experiment.py --size 1024 --output results.csv
+python reports/coursework_figures.py
+```
+
+[Исходник записки](reports/coursework.tex) собирается командой `latexmk -pdf -cd reports/coursework.tex`. Готовая [версия для печати](reports/coursework.pdf) входит в проект.

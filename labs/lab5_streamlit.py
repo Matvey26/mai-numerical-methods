@@ -207,7 +207,7 @@ def calculate(parameters, functions, nx, nt, levels, sigma, error_norm, combinat
                 study=dict(series=rows, failures=study_failures), parameters=parameters, norm=error_norm)
 
 
-def convergence_figure(series, step="h"):
+def convergence_figure(series, step="h", *, show_fit=False):
     import plotly.graph_objects as go
 
     fig = go.Figure()
@@ -215,14 +215,25 @@ def convergence_figure(series, step="h"):
     angle_options = []
     for name, run in series.items():
         h, error = np.array([(row[step], row["E"]) for row in run["rows"]]).T
-        valid = error > 0
+        valid = np.isfinite(error) & (error > 0)
         lx, ly = np.log10(h[valid]), np.log10(error[valid])
         p = intercept = None
-        if valid.sum() >= 2:
+        if np.unique(lx).size >= 2:
             p, intercept = np.polyfit(lx, ly, 1)
         label = name if p is None else f"{name} (p≈{p:.2f})"
-        fig.add_trace(go.Scatter(x=lx, y=ly, mode="lines+markers", name=label,
-                                line=run.get("line") or curve_style(run["parameters"])))
+        line = run.get("line") or curve_style(run["parameters"])
+        if show_fit:
+            fig.add_scatter(x=lx, y=ly, name=label, mode="markers", legendgroup=name,
+                            marker=dict(size=9, color=line["color"]),
+                            customdata=np.column_stack((h[valid], error[valid])),
+                            hovertemplate=step + " = %{customdata[0]:.6g}<br>E = %{customdata[1]:.6g}"
+                                          + "<extra>" + name + "</extra>")
+            if p is not None:
+                ends = np.array([lx.min(), lx.max()])
+                fig.add_scatter(x=ends, y=intercept + p*ends, mode="lines", line=line,
+                                legendgroup=name, showlegend=False, hoverinfo="skip")
+        else:
+            fig.add_trace(go.Scatter(x=lx, y=ly, mode="lines+markers", name=label, line=line))
         if p is None:
             continue
         # Дуга и оба луча в log-координатах; масштаб обеих осей одинаков.

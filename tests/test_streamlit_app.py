@@ -1,4 +1,5 @@
 """Проверки сеток, функций и сходимости Streamlit-интерфейса."""
+from importlib.util import find_spec
 import unittest
 
 import numpy as np
@@ -7,6 +8,7 @@ from labs.lab5_streamlit import (
     DEFAULT_CODE, calculate, convergence, evaluate, load_functions,
     refinement_grids, selected_combinations,
 )
+from labs import lab8_streamlit as lab8
 
 
 class InterfaceCalculationsTests(unittest.TestCase):
@@ -73,6 +75,39 @@ class InterfaceCalculationsTests(unittest.TestCase):
         self.assertEqual(len(result["runs"]), 6)
         self.assertTrue(all(name.startswith("Явная") for name in result["failures"]))
         self.assertEqual(len(result["study"]["series"]), 9)
+
+
+class SplittingInterfaceTests(unittest.TestCase):
+    def test_errors_against_exact_solution_on_each_time_grid(self):
+        result = lab8.calculate(
+            dict(a=1., b=1., final_time=1.), lab8.load_functions(lab8.DEFAULT_CODE, 1., 1.),
+            (9, 7, 12), list(lab8.METHODS.values()), 4, "При t = T",
+        )
+        for method in lab8.METHODS.values():
+            rows = [r for r in result["rows"] if r["Метод"] == method and r["Ось"] == "τ"]
+            self.assertEqual([r["Nₜ"] for r in rows], [12, 16, 20, 24])
+            for row in rows:
+                # Максимум ошибки варианта 8 достигается в углу (1, 1).
+                t = np.linspace(0, 1, row["Nₜ"] + 1)
+                if method == "adi":
+                    values = np.sin((t[:-1] + t[1:]) / 2)
+                else:
+                    values = (np.sin(t[:-1]) + np.sin(t[1:])) / 2
+                self.assertAlmostEqual(row["E"], abs(1 - values.mean() - np.cos(1)), delta=1e-12)
+            self.assertAlmostEqual(rows[0]["E"] / rows[-1]["E"], 4., delta=.005)
+
+    @unittest.skipUnless(find_spec("plotly"), "Требуется Plotly")
+    def test_angle_uses_all_positive_errors_for_selected_axis(self):
+        rows = [{"Метод": "adi", "Ось": "τ", "Шаг": h, "E": error}
+                for h, error in [(1., 1.), (.1, .1), (.01, .0001), (.001, .000001), (.0001, 0.)]]
+        rows.append({"Метод": "adi", "Ось": "hₓ", "Шаг": .01, "E": 10.})
+        points, line = lab8.order_figure(rows, "τ").data
+        self.assertEqual(len(points.x), 4)
+        # Наклоны между соседями равны 1, 3 и 2. По всем точкам получается 2,1.
+        self.assertAlmostEqual((line.y[1]-line.y[0]) / (line.x[1]-line.x[0]), 2.1)
+        self.assertIn("p≈2.10", points.name)
+        self.assertFalse(lab8.order_figure(rows[:1], "τ").layout.updatemenus)
+        self.assertFalse(lab8.order_figure(rows[4:], "τ").data)
 
 
 if __name__ == "__main__":
