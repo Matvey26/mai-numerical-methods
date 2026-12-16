@@ -78,6 +78,43 @@ class InterfaceCalculationsTests(unittest.TestCase):
 
 
 class SplittingInterfaceTests(unittest.TestCase):
+    def test_separate_series_refine_only_the_selected_axis(self):
+        base = (30, 30, 40)
+        grids = lab8.refinement_grids(*base, 4, separate=True)
+        self.assertEqual(len({series[0] for series in grids.values()}), 3)
+        for name, axis in lab8.AXES.items():
+            series = np.array(grids[name])
+            self.assertEqual(len(series), 4)
+            self.assertTrue(np.all(np.diff(series[:, axis]) > 0))
+            self.assertEqual(series[-1, axis], 2*series[0, axis])
+            self.assertFalse(np.diff(np.delete(series, axis, axis=1), axis=0).any())
+        manual = lab8.refinement_grids(*base, 4)
+        self.assertTrue(all(series[0] == base for series in manual.values()))
+
+    def test_variant10_grid_neumann_boundaries_and_convergence(self):
+        params = dict(a=1., b=1., final_time=1., variant=10)
+        functions = lab8.load_functions(lab8.VARIANT10_CODE, 1., 1.)
+        result = lab8.calculate(params, functions, (10, 14, 40),
+                                list(lab8.METHODS.values()), 2, "При t = T")
+        x, y, t = result["x"], result["y"], result["t"]
+        for row in result["rows"]:
+            if row["Ось"] in ("hₓ", "hᵧ"):
+                intervals = row["Nₓ"] if row["Ось"] == "hₓ" else row["Nᵧ"]
+                self.assertAlmostEqual(row["Шаг"] * intervals, np.pi)
+        for method, run in result["runs"].items():
+            with self.subTest(method=method):
+                u = run["u"]
+                np.testing.assert_array_equal(u[0], 0.)
+                np.testing.assert_array_equal(u[:, 0, :], 0.)
+                np.testing.assert_array_equal(u[:, :, 0], 0.)
+                for field, h, other in ((u, x[1], y), (u.transpose(0, 2, 1), y[1], x)):
+                    derivative = (3*field[:, 1:-1, -1] - 4*field[:, 1:-1, -2]
+                                  + field[:, 1:-1, -3])/(2*h)
+                    np.testing.assert_allclose(derivative, -np.sin(t[:, None])*np.sin(other[1:-1]),
+                                               atol=1e-12)
+                *_, error = lab8.solve(params, functions, 20, 28, 160, method)
+                self.assertLess(error.max(), .4 * run["error"].max())
+
     def test_errors_against_exact_solution_on_each_time_grid(self):
         result = lab8.calculate(
             dict(a=1., b=1., final_time=1.), lab8.load_functions(lab8.DEFAULT_CODE, 1., 1.),

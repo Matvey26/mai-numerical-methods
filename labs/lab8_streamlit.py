@@ -22,17 +22,14 @@ def source(x, y, t):
 def exact(x, y, t):
     return x*y*np.cos(t)
 '''
-CONTROL_CODE = '''# Первый положительный ненулевой корень tan(q) = q.
-q = 4.493409457909064
-
-def initial(x, y):
-    return np.sin(q*x)*np.sin(q*y)
-
-def source(x, y, t):
+VARIANT10_CODE = '''def initial(x, y):
     return 0.
 
+def source(x, y, t):
+    return np.sin(x)*np.sin(y)*(np.cos(t) + (a+b)*np.sin(t))
+
 def exact(x, y, t):
-    return initial(x, y)*np.exp(-(a+b)*q**2*t)
+    return np.sin(x)*np.sin(y)*np.sin(t)
 '''
 
 
@@ -48,7 +45,7 @@ def load_functions(code, a, b):
 def solve(parameters, functions, nx, ny, nt, method):
     x, y, t, u = solve_splitting(
         parameters["a"], parameters["b"], functions["source"], functions["initial"],
-        parameters["final_time"], nx, ny, nt, method,
+        parameters["final_time"], nx, ny, nt, method, variant=parameters.get("variant", 8),
     )
     error = np.array([np.max(abs(layer-evaluate(functions["exact"], x[None, :], y[:, None], time)))
                       for time, layer in zip(t, u)])
@@ -58,36 +55,48 @@ def solve(parameters, functions, nx, ny, nt, method):
 AXES = {"hₓ": 0, "hᵧ": 1, "τ": 2}
 
 
-def refinement_grids(nx, ny, nt, levels):
+# Сетки варианта 10 при a=b=1, T=5. Обе схемы используют одни и те же узлы.
+# По времени сгущаем обе координаты, по пространству — другую координату и время.
+STUDY_GRIDS = {"τ": (128, 128, 16), "hₓ": (8, 24, 1500), "hᵧ": (24, 8, 1500)}
+
+
+def refinement_grids(nx, ny, nt, levels, *, separate=False):
     """Каждый шаг уменьшаем отдельно, два остальных шага фиксированы."""
-    base = (nx, ny, nt)
-    if not 2 <= levels <= min(base) + 1:
-        raise ValueError("Число сеток должно быть от 2 до минимального числа интервалов плюс один.")
+
     grids = {}
     for name, axis in AXES.items():
+        base = STUDY_GRIDS[name] if separate else (nx, ny, nt)
+        if not 2 <= levels <= base[axis] + 1:
+            raise ValueError(f"Для {name} можно выбрать от 2 до {base[axis]+1} сеток.")
         counts = np.unique(np.rint(np.linspace(base[axis], 2*base[axis], levels)).astype(int))
         grids[name] = [base[:axis] + (int(n),) + base[axis+1:] for n in counts]
     return grids
 
 
-def calculate(parameters, functions, grid, methods, levels, norm):
-    grids = refinement_grids(*grid, levels)
-    sizes = set(point for series in grids.values() for point in series)
+def calculate(parameters, functions, grid: tuple[int, int, int], methods, levels: int, norm, *, separate=False):
+    grids = refinement_grids(*grid, levels, separate=separate)
+    sizes = {grid}
+    for series in grids.values():
+        sizes.update(series)
     work = [int(np.prod([n+1 for n in point])) for point in sizes]
-    if max(work) > 2_000_000 or sum(work)*len(methods) > 12_000_000:
+    # В отдельном режиме три независимые серии вычисляются последовательно.
+    budget = 24_000_000 if separate else 12_000_000
+    if max(work) > 2_000_000 or sum(work)*len(methods) > budget:
         raise ValueError("Уменьшите число интервалов или число сеток для сравнения.")
 
     runs, rows = {}, []
+    base_grid = None
     for method in methods:
         errors = {}
         for point in sorted(sizes):
-            x, y, t, u, error = solve(parameters, functions, *point, method)
+            nx, ny, nt = point
+            x, y, t, u, error = solve(parameters, functions, nx, ny, nt, method)
             errors[point] = error[-1] if norm == "При t = T" else error.max()
             if point == grid:
                 runs[method] = dict(u=u, error=error)
-                base_x, base_y, base_t = x, y, t
+                base_grid = (x, y, t)
         for name, series in grids.items():
-            length = parameters["final_time"] if name == "τ" else 1
+            length = base_grid[AXES[name]][-1]
             previous_step = previous_error = None
             for point in series:
                 step = length / point[AXES[name]]
@@ -98,6 +107,9 @@ def calculate(parameters, functions, grid, methods, levels, norm):
                 rows.append({"Ось": name, "Метод": method, "Nₓ": point[0], "Nᵧ": point[1],
                              "Nₜ": point[2], "Шаг": step, "E": float(error), "p": order})
                 previous_step, previous_error = step, error
+    if base_grid is None:
+        raise ValueError("Для расчёта выберите хотя бы одну схему.")
+    base_x, base_y, base_t = base_grid
     exact = np.array([evaluate(functions["exact"], base_x[None, :], base_y[:, None], time)
                       for time in base_t])
     return dict(x=base_x, y=base_y, t=base_t, runs=runs, rows=rows, exact=exact, norm=norm)
@@ -114,8 +126,8 @@ def order_figure(rows, axis):
             series[name] = dict(rows=points, line=dict(color=COLORS[method]))
     fig = convergence_figure(series, axis, show_fit=True)
     fig.update_layout(height=490, margin=dict(t=60, b=115), legend_font_size=12)
-    for menu in fig.layout.updatemenus:
-        menu.update(y=-.2, bgcolor="#dbeafe", font_color="#132139")
+    if fig.layout["updatemenus"]:
+        fig.update_layout(updatemenus=[dict(y=-.2, bgcolor="#dbeafe", font_color="#132139")])
     return fig
 
 
@@ -123,12 +135,17 @@ def show_order(st, result):
     st.subheader("Наблюдаемый порядок точности")
     axis = st.radio("Изменяемый шаг", ["τ", "hₓ", "hᵧ"], horizontal=True)
     rows = [r for r in result["rows"] if r["Ось"] == axis]
+    counts = []
+    for key in ("Nₓ", "Nᵧ", "Nₜ"):
+        values = sorted({row[key] for row in rows})
+        counts.append(f"{key} = " + " → ".join(map(str, values)))
+    st.caption(" · ".join(counts))
     chart, table = st.columns([3, 2])
     with chart:
         fig = order_figure(rows, axis)
         if fig.data:
             st.plotly_chart(fig, width="stretch", theme=None)
-            if fig.layout.updatemenus:
+            if fig.layout["updatemenus"]:
                 st.caption("Точки — ошибки на отдельных сетках. Прямые построены по всем точкам каждой "
                            "схемы методом наименьших квадратов. Под графиком можно выбрать схему для угла.")
         for name, method in METHODS.items():
@@ -142,7 +159,7 @@ def show_order(st, result):
         scope = "на последнем слое" if result["norm"] == "При t = T" else "по всем слоям"
         st.caption(f"E — максимальная разность по модулю между численным и точным решениями {scope}. "
                    "Если наклон сохранится, при уменьшении шага вдвое ошибка составит примерно E / 2ᵖ.")
-        if result["variant"]:
+        if result.get("standard") and result["variant"] == 8:
             if axis == "τ":
                 st.info("Для U = xy cos(t) обе пространственные вторые разности равны нулю. "
                         "МПН интегрирует источник по средней точке, МДШ — по трапециям. "
@@ -150,7 +167,11 @@ def show_order(st, result):
             else:
                 st.info("U = xy cos(t) линейна по каждой координате. При фиксированном τ "
                         "ошибка почти постоянна. Наклон около нуля не показывает пространственный "
-                        "порядок схемы. Для проверки выберите «Контрольная синусоида».")
+                        "порядок схемы. Для проверки выберите «Вариант 10».")
+        elif result.get("standard") and result["variant"] == 10:
+            expected = ("По времени ожидаем p ≈ 2 для МПН и p ≈ 1 для МДШ." if axis == "τ"
+                        else f"По {axis} ожидаем p ≈ 2 для обеих схем.")
+            st.info(expected + " Если ошибка от двух фиксированных шагов велика, наклон может отличаться.")
         else:
             st.caption("Два других шага фиксированы. Если их вклад в ошибку велик, "
                        "наклон может отличаться от теоретического порядка.")
@@ -199,9 +220,20 @@ def main():
 
     st.set_page_config(page_title="Двумерная теплопроводность", layout="wide")
     st.title("Двумерная теплопроводность")
-    st.latex(r"u_t=a\,u_{xx}+b\,u_{yy}+f(x,y,t),\qquad 0<x,y<1")
-    st.latex(r"u(0,y,t)=u(x,0,t)=0,\qquad u(1,y,t)=u_x(1,y,t),\quad u(x,1,t)=u_y(x,1,t)")
-    preset = st.selectbox("Задача", ["Вариант 8", "Контрольная синусоида"])
+    preset = st.selectbox("Задача", ["Вариант 8", "Вариант 10"])
+    variant = 8 if preset == "Вариант 8" else 10
+    default_code = DEFAULT_CODE if variant == 8 else VARIANT10_CODE
+    if variant == 8:
+        st.latex(r"u_t=a\,u_{xx}+b\,u_{yy}+f(x,y,t),\qquad 0<x,y<1")
+        st.latex(r"u(0,y,t)=u(x,0,t)=0,\qquad u(1,y,t)=u_x(1,y,t),\quad u(x,1,t)=u_y(x,1,t)")
+    else:
+        st.latex(r"u_t=a\,u_{xx}+b\,u_{yy}+f(x,y,t),\qquad 0<x,y<\pi,\quad \mu=1")
+        st.latex(r"u(0,y,t)=u(x,0,t)=0,\quad u_x(\pi,y,t)=-\sin y\sin t,\quad u_y(x,\pi,t)=-\sin x\sin t")
+        st.caption("Подвариант 1 при a = b = 1. Граничные условия фиксированы при редактировании функций.")
+    separate = variant == 10 and st.checkbox(
+        "Отдельные сетки для каждого графика порядка точности", value=True,
+        help="Сетки подобраны для a = b = 1 и T = 5. Снимите отметку, чтобы начинать все серии с вашей сетки.",
+    )
     with st.form(f"parameters_{preset}"):
         col1, col2, col3 = st.columns(3)
         with col1:
@@ -209,23 +241,27 @@ def main():
             a = st.number_input("a", min_value=.000001, value=1.0, format="%.6f")
             b = st.number_input("b", min_value=.000001, value=1.0, format="%.6f")
             final_time = st.number_input("Конечное время T", min_value=.000001,
-                                         value=1.0 if preset == "Вариант 8" else .05, format="%.6f")
+                                         value=5.0, format="%.6f")
         with col2:
-            st.markdown("**Сетка**")
-            nx = st.number_input("Nₓ", min_value=3, max_value=500, value=18)
-            ny = st.number_input("Nᵧ", min_value=3, max_value=500, value=14)
-            nt = st.number_input("Nₜ", min_value=1, max_value=10000, value=24)
+            st.markdown("**Сетка для карты и ошибки по времени**" if separate else "**Сетка**")
+            nx = st.number_input("Nₓ", min_value=3, max_value=500, value=30)
+            ny = st.number_input("Nᵧ", min_value=3, max_value=500, value=30)
+            nt = st.number_input("Nₜ", min_value=1, max_value=10000, value=40)
         with col3:
             st.markdown("**Сравнение методов**")
             selection = st.selectbox("Схема", ["Все", *METHODS])
-            max_levels = min(8, nx+1, ny+1, nt+1)
+            max_levels = 8 if separate else min(8, nx+1, ny+1, nt+1)
             levels = st.number_input("Число сеток по каждой оси", min_value=2,
                                      max_value=max_levels, value=min(4, max_levels))
             norm = st.selectbox("Ошибка при измельчении", ["При t = T", "Максимум по всем слоям"])
-        st.caption("При измельчении одной оси число её интервалов растёт до удвоенного. Два других шага фиксированы.")
+        if separate:
+            st.caption("Для каждого графика программа удваивает число интервалов по выбранной оси. "
+                       "Два других шага фиксированы внутри серии. Сетки подобраны для a = b = 1 и T = 5.")
+        else:
+            st.caption("При измельчении одной оси число её интервалов растёт до удвоенного. Два других шага фиксированы.")
         with st.expander("Функции задачи и аналитическое решение на Python"):
             st.caption("Доступны np, a и b. Функции принимают массивы координат NumPy. Редактор выполняет доверенный локальный Python-код.")
-            code = st.text_area("initial, source, exact", value=DEFAULT_CODE if preset == "Вариант 8" else CONTROL_CODE,
+            code = st.text_area("initial, source, exact", value=default_code,
                                 height=215, key=f"code_{preset}")
         submitted = st.form_submit_button("Рассчитать", type="primary")
     if submitted:
@@ -234,18 +270,21 @@ def main():
             functions = load_functions(code, a, b)
             methods = list(METHODS.values()) if selection == "Все" else [METHODS[selection]]
             with st.spinner("Вычисляю решения и погрешности на выбранных сетках…"):
-                result = calculate(dict(a=a, b=b, final_time=final_time), functions,
-                                   (nx, ny, nt), methods, levels, norm)
-                st.session_state.lab8_result = dict(result, preset=preset, variant=code == DEFAULT_CODE)
+                result = calculate(dict(a=a, b=b, final_time=final_time, variant=variant), functions,
+                                   (nx, ny, nt), methods, levels, norm, separate=separate)
+                st.session_state.lab8_result = dict(result, preset=preset, variant=variant,
+                                                       separate=separate, standard=code == default_code)
         except Exception as exc:
             st.error(f"Расчёт не выполнен: {exc}")
     result = st.session_state.get("lab8_result")
-    if not result or result["preset"] != preset:
+    if not result or result["preset"] != preset or result.get("separate", False) != separate:
         st.info("Задайте параметры и нажмите «Рассчитать».")
         return
     x, y, t = result["x"], result["y"], result["t"]
-    st.caption(f"Последний расчёт: hₓ = {x[1]:.5g}, hᵧ = {y[1]:.5g}, τ = {t[1]:.5g}.")
+    if result.get("standard") and result["variant"] == 10:
+        st.latex(r"U(x,y,t)=\sin x\sin y\sin t,\qquad h_x=\pi/N_x,\quad h_y=\pi/N_y")
     show_order(st, result)
+    st.caption(f"Сетка для карты и ошибки по времени · hₓ = {x[1]:.5g}, hᵧ = {y[1]:.5g}, τ = {t[1]:.5g}.")
     names = {method: name for name, method in METHODS.items()}
     col1, col2 = st.columns(2)
     with col1:
